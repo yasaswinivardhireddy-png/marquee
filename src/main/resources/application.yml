@@ -1,0 +1,64 @@
+spring:
+  application:
+    name: marquee
+  threads:
+    virtual:
+      enabled: true
+  datasource:
+    url: ${MARQUEE_DB_URL:jdbc:postgresql://localhost:5432/marquee}
+    username: ${MARQUEE_DB_USER:marquee}
+    password: ${MARQUEE_DB_PASSWORD:marquee}
+    hikari:
+      maximum-pool-size: 20
+  task:
+    scheduling:
+      pool:
+        size: 4
+  mvc:
+    problemdetails:
+      enabled: true
+  kafka:
+    bootstrap-servers: ${KAFKA_BOOTSTRAP:localhost:9092}
+    consumer:
+      group-id: member-messaging
+      auto-offset-reset: earliest
+    producer:
+      acks: all
+      properties:
+        enable.idempotence: true
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health, info, prometheus, metrics
+
+marquee:
+  instance-id: ${MARQUEE_INSTANCE_ID:}
+  clock: system              # system | manual (tests) | db (instances share a simulated clock)
+  background:
+    enabled: true            # billing poller, outbox relay, sign-up recovery, hold sweeper
+  billing:
+    poll-interval: 500ms
+    batch-size: 100
+    lease: 30s
+    retry-schedule: 1d, 3d, 7d, 14d
+    grace-period: 7d
+    error-backoff: 1m
+  signup:
+    stale-after: 30s
+  payments:
+    base-url: ""             # empty: the simulated processor inside this instance
+    timeout: 2s
+    max-retries: 3
+  messaging:
+    transport: inprocess     # inprocess | kafka
+    topic: member-events
+    relay-batch-size: 500
+  sim:
+    enabled: false
+    error-rate: 0.0
+    slow-delay: 3s
+  partners:
+    TELCO1:
+      secret: ${MARQUEE_PARTNER_TELCO1_SECRET:dev-only-telco1-secret}

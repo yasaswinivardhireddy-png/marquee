@@ -1,0 +1,108 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build and test (embedded PostgreSQL, Kafka)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      kafka:
+        image: apache/kafka:3.9.1
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      KAFKA_BOOTSTRAP: localhost:9092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      - name: Unit and integration tests
+        run: mvn -B -ntp verify
+      - name: Test report
+        if: always()
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_STEP_SUMMARY"
+          import glob, xml.etree.ElementTree as ET
+          rows, total = [], [0, 0, 0, 0]
+          for path in sorted(glob.glob("target/surefire-reports/TEST-*.xml")):
+              s = ET.parse(path).getroot()
+              n, f, e, sk = (int(s.get(k)) for k in ("tests", "failures", "errors", "skipped"))
+              total = [a + b for a, b in zip(total, (n, f, e, sk))]
+              rows.append(f"| {s.get('name').rsplit('.', 1)[-1]} | {n} | {f + e} | {sk} |")
+          print("| Test class | Tests | Failed | Skipped |\n|---|---|---|---|")
+          print("\n".join(rows))
+          print(f"| **Total** | **{total[0]}** | **{total[1] + total[2]}** | **{total[3]}** |")
+          EOF
+      - uses: actions/upload-artifact@v4
+        with:
+          name: marquee-jar
+          path: target/marquee.jar
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: surefire-reports
+          path: target/surefire-reports
+
+  chaos:
+    name: 3 instances, SIGKILL one mid billing run
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: marquee
+          POSTGRES_PASSWORD: marquee
+          POSTGRES_DB: marquee
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U marquee" --health-interval 5s --health-timeout 5s --health-retries 20
+      kafka:
+        image: apache/kafka:3.9.1
+        ports:
+          - 9092:9092
+        options: >-
+          --health-cmd "/opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server localhost:9092 > /dev/null 2>&1"
+          --health-interval 5s --health-timeout 10s --health-retries 30
+    env:
+      KAFKA_BOOTSTRAP: localhost:9092
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - uses: actions/download-artifact@v4
+        with:
+          name: marquee-jar
+          path: target
+      - name: Sign-up load, then a renewal run while one instance is killed
+        run: python3 scripts/chaos.py --jar target/marquee.jar --instances 3 --signups 3000 --concurrency 32 --kafka
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: chaos-results
+          path: |
+            chaos-results.json
+            node-*.log
