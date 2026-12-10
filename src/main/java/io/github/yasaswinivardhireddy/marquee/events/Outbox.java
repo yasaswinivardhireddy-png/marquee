@@ -50,9 +50,17 @@ public class Outbox {
                 .param("n", limit).query(Row.class).list();
     }
 
-    public void markPublishedUpTo(long lastId) {
-        jdbc.sql("update outbox set published_at = :at where published_at is null and id <= :last")
-                .param("at", ts(clock.instant())).param("last", lastId).update();
+    /**
+     * Marks exactly the rows that were published. Marking by id range would be wrong: ids come from a sequence, so
+     * a transaction holding a lower id can commit after this relay's SELECT, and a range update would then mark an
+     * event as published that was never sent.
+     */
+    public void markPublished(List<Long> ids) {
+        if (ids.isEmpty()) {
+            return;
+        }
+        jdbc.sql("update outbox set published_at = :at where id in (:ids)")
+                .param("at", ts(clock.instant())).param("ids", ids).update();
     }
 
     public MemberEvent read(String payload) {

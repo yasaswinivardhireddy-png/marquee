@@ -67,6 +67,7 @@ def main():
     ap.add_argument("--jar", default="target/marquee.jar")
     ap.add_argument("--instances", type=int, default=3)
     ap.add_argument("--signups", type=int, default=3000)
+    ap.add_argument("--warmup", type=int, default=300, help="untimed sign-ups before the measured ones")
     ap.add_argument("--concurrency", type=int, default=32)
     ap.add_argument("--kill-after", type=float, default=1.0, help="seconds into the billing run")
     ap.add_argument("--kafka", action="store_true", help="member events over Kafka (KAFKA_BOOTSTRAP)")
@@ -93,13 +94,18 @@ def main():
             status, _ = call("POST", f"http://localhost:{port}/v1/signups", body, {"Idempotency-Key": str(uuid.uuid4())})
             return status, time.perf_counter() - t0
 
+        # Warm the JVMs up (these members are billed too, but not timed).
+        with ThreadPoolExecutor(args.concurrency) as pool:
+            warmup = list(pool.map(signup, range(args.signups, args.signups + args.warmup)))
+        warm_created = sum(1 for s, _ in warmup if s == 201)
+
         t0 = time.perf_counter()
         with ThreadPoolExecutor(args.concurrency) as pool:
             results = list(pool.map(signup, range(args.signups)))
         signup_seconds = time.perf_counter() - t0
         statuses = Counter(s for s, _ in results)
         latencies = [d * 1000 for s, d in results if s in (201, 402)]
-        created = statuses.get(201, 0)
+        created = statuses.get(201, 0) + warm_created
 
         victim_port = ports[1] if len(ports) > 1 else None
         call("POST", f"http://localhost:{ports[0]}/admin/clock/advance", {"seconds": 32 * 86400})
@@ -140,7 +146,8 @@ def main():
         result = {
             "instances": args.instances,
             "transport": "kafka" if args.kafka else "inprocess",
-            "signups": {"requests": args.signups, "created": created, "declined": statuses.get(402, 0),
+            "signups": {"requests": args.signups, "created": statuses.get(201, 0), "declined": statuses.get(402, 0),
+                        "warmup_created": warm_created,
                         "other": {str(k): v for k, v in statuses.items() if k not in (201, 402)},
                         "seconds": round(signup_seconds, 2),
                         "per_second": round(args.signups / signup_seconds, 1),

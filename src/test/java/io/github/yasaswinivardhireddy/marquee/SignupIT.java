@@ -83,10 +83,13 @@ class SignupIT extends IntegrationTest {
     }
 
     @Test
-    void processorOutagesAndTimeoutsAreRetriedWithTheSameKey() {
+    void processorOutagesAndTimeoutsAreRetriedWithTheSameKey() throws InterruptedException {
         assertThat(signup("k-" + UUID.randomUUID(), "ed@example.com", "BASIC", "tok_flaky").getStatusCode().value()).isEqualTo(201);
         assertThat(signup("k-" + UUID.randomUUID(), "fay@example.com", "BASIC", "tok_slow").getStatusCode().value()).isEqualTo(201);
         // one processor charge per sign-up despite the 503 and the client timeout
+        assertThat(count("select count(*) from sim_charges")).isEqualTo(2);
+        // let the slow requests the client gave up on finish, so they cannot leak into the next test
+        Thread.sleep(1200);
         assertThat(count("select count(*) from sim_charges")).isEqualTo(2);
     }
 

@@ -1,5 +1,8 @@
 package io.github.yasaswinivardhireddy.marquee.events;
 
+import java.util.ArrayList;
+import java.util.List;
+
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.simple.JdbcClient;
@@ -58,8 +61,7 @@ public class OutboxRelay {
             if (!leader) {
                 return 0;
             }
-            int count = 0;
-            long last = -1;
+            List<Long> sent = new ArrayList<>();
             for (Outbox.Row row : outbox.unpublished(props.messaging().relayBatchSize())) {
                 try {
                     publisher.publish(outbox.read(row.payload()), row.payload());
@@ -67,13 +69,10 @@ public class OutboxRelay {
                     log.warn("relay stopped at outbox row {}: {}", row.id(), e.getMessage());
                     break;
                 }
-                last = row.id();
-                count++;
+                sent.add(row.id());
             }
-            if (last >= 0) {
-                outbox.markPublishedUpTo(last);
-            }
-            return count;
+            outbox.markPublished(sent);
+            return sent.size();
         });
         return published == null ? 0 : published;
     }
