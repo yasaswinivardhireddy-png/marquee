@@ -44,6 +44,25 @@ skipped.
 
 All state lives in PostgreSQL, so instances are interchangeable and can be added or killed at any time.
 
+## Results
+
+From the chaos job in CI ([`scripts/chaos.py`](scripts/chaos.py)) on a 4-vCPU GitHub runner hosting three instances,
+PostgreSQL 17 and Kafka:
+
+| Measure | Result |
+|---|---|
+| Sign-up load | 3,000 sign-ups through 3 instances from 32 concurrent clients: **220 sign-ups/s**, p50 130 ms, p95 282 ms, p99 359 ms (2,850 created, 150 declined cards by design, 5% of payments hitting a flaky processor) |
+| Renewal run while an instance dies | **3,135 renewals** in 31 s although one instance was killed with SIGKILL one second into the run; the survivors took over its leased batch when the 10 s lease expired |
+| Exactly-once charges | **0** invoices charged twice; every paid invoice matches exactly one successful charge in the processor's ledger |
+| Member messaging | **6,270** events published and **6,270** notifications sent through Kafka across a consumer-group rebalance: none lost, none duplicated |
+
+**What the chaos run caught.** The first run sent 5,697 of 5,700 messages. The outbox relay marked rows as published
+by id range (`id <= last published`), but ids come from a sequence and transactions do not commit in id order: a
+transaction holding a lower id could commit between the relay's `SELECT` and its `UPDATE`, and its event was marked
+published without being sent. The relay now marks exactly the rows it published, and
+[`OutboxOrderingIT`](src/test/java/io/github/yasaswinivardhireddy/marquee/OutboxOrderingIT.java) reproduces the race
+deterministically (it fails on the old code).
+
 ## API
 
 | Method | Path | |
@@ -81,7 +100,8 @@ schema. `marquee.sim.enabled=true` turns on the processor simulator and the `/ad
   outages and timeouts, crashes after the charge (finished by recovery without a second charge), renewals, four
   workers billing the same 300 members, a worker killed after charging and replaced, dunning to hold and recovery,
   exhausted retries, hard declines, proration and downgrades, cancellation, partner activations and signatures,
-  redelivered events, the single-relay lock, and Kafka end to end.
+  redelivered events, the single-relay lock, events committed out of id order, and Kafka end to end. CI runs all 25
+  tests, the Kafka test against a real broker.
 - **Chaos** ([`scripts/chaos.py`](scripts/chaos.py), in CI): three instances, sign-up load through all of them, then
   a renewal run during which one instance is killed with SIGKILL; the audit checks renewals, double charges, the
   processor's ledger, event delivery and duplicate messages.
